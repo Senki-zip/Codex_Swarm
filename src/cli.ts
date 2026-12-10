@@ -3,17 +3,73 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import { SwarmHubClient } from "./hub/client.js";
 import { getHubInfoPath } from "./paths.js";
-import { HubInfo, SwarmState } from "./types.js";
+import { BoardMessage, HubInfo, SwarmState } from "./types.js";
 
 function openUrl(url: string): void {
   const cmd =
     process.platform === "darwin"
-      ? "open"
+      ? "/usr/bin/open"
       : process.platform === "win32"
         ? "cmd"
         : "xdg-open";
   const args = process.platform === "win32" ? ["/c", "start", "", url] : [url];
   execFile(cmd, args, () => {});
+}
+
+async function watchSwarms(client: SwarmHubClient, targetSwarmId?: string): Promise<void> {
+  const url = await client.getHubUrl();
+  const render = async () => {
+    const { swarms } = await client.rpc<{ swarms: SwarmState[] }>(
+      "listSwarms",
+      { member: "coordinator", cwd: process.cwd() },
+      {},
+    );
+    const active = targetSwarmId
+      ? swarms.find((s) => s.id === targetSwarmId)
+      : swarms[0];
+
+    process.stdout.write("\x1bc");
+    console.log(`Codex Swarm Live Watch  |  Web UI: ${url}/${active ? `?swarm=${active.id}` : ""}`);
+    console.log("=".repeat(78));
+    if (!active) {
+      console.log("No active swarms yet. Waiting...");
+      return;
+    }
+    console.log(`Swarm: ${active.title} (${active.id})`);
+    console.log(`Root : ${active.rootCwd}`);
+    console.log("-".repeat(78));
+    console.log("ROSTER:");
+    for (const m of Object.values(active.members)) {
+      const badge =
+        m.state === "working"
+          ? "\x1b[32m[working]\x1b[0m"
+          : m.state === "waiting"
+            ? "\x1b[36m[waiting]\x1b[0m"
+            : m.state === "stopped"
+              ? "\x1b[33m[stopped]\x1b[0m"
+              : "\x1b[31m[killed]\x1b[0m";
+      console.log(
+        `  @${m.name.padEnd(16)} ${badge}  model=${m.model || "default"}  ws=${m.workspaceMode}  turns=${m.turnCount}${m.gitBranch ? `  branch=${m.gitBranch}` : ""}`,
+      );
+    }
+
+    const board = await client.rpc<{ messages: BoardMessage[] }>(
+      "read",
+      { swarmId: active.id, member: "coordinator", cwd: active.rootCwd },
+      { limit: 8 },
+    );
+    console.log("-".repeat(78));
+    console.log(`RECENT BOARD MESSAGES (latest ${board.messages.length}):`);
+    for (const msg of board.messages) {
+      const preview = msg.content.replace(/\s+/g, " ").slice(0, 120);
+      console.log(`  [#${msg.id}] @${msg.author} (${msg.kind}): ${preview}${msg.content.length > 120 ? "..." : ""}`);
+    }
+    console.log("-".repeat(78));
+    console.log("Press Ctrl+C to exit. Refreshing every 2s...");
+  };
+
+  await render();
+  setInterval(() => void render(), 2000);
 }
 
 async function main(): Promise<void> {
@@ -39,10 +95,23 @@ async function main(): Promise<void> {
 
   if (cmd === "dashboard" || cmd === "ui") {
     const url = await client.getHubUrl();
-    console.log(`Codex Swarm Dashboard: ${url}/`);
+    const { swarms } = await client.rpc<{ swarms: SwarmState[] }>(
+      "listSwarms",
+      { member: "coordinator", cwd: process.cwd() },
+      {},
+    );
+    const fullUrl = swarms[0]
+      ? `${url}/?swarm=${encodeURIComponent(swarms[0].id)}`
+      : `${url}/`;
+    console.log(`Codex Swarm Dashboard: ${fullUrl}`);
     if (!process.argv.includes("--no-open")) {
-      openUrl(`${url}/`);
+      openUrl(fullUrl);
     }
+    return;
+  }
+
+  if (cmd === "watch") {
+    await watchSwarms(client, process.argv[3]);
     return;
   }
 
@@ -62,12 +131,13 @@ async function main(): Promise<void> {
       const workers = Object.values(s.members).filter((m) => m.role === "worker");
       const summary = workers.map((w) => `@${w.name}[${w.state}]`).join(", ") || "(no workers)";
       console.log(`- ${s.id} | "${s.title}" | ${s.rootCwd}`);
-      console.log(`  workers: ${summary}`);
+      console.log(`  dashboard: ${url}/?swarm=${encodeURIComponent(s.id)}`);
+      console.log(`  workers  : ${summary}`);
     }
     return;
   }
 
-  console.log(`Usage: codex-swarm <status|dashboard|stop-hub>`);
+  console.log(`Usage: codex-swarm <status|watch [swarmId]|dashboard [--no-open]|stop-hub>`);
 }
 
 main().catch((err) => {

@@ -66,17 +66,33 @@ function formatMessages(messages: BoardMessage[]): string {
     .join("\n\n---\n\n");
 }
 
-function openInBrowser(url: string): void {
+const openedSwarms = new Set<string>();
+
+function openInBrowser(url: string): boolean {
   const cmd =
     process.platform === "darwin"
-      ? "open"
+      ? "/usr/bin/open"
       : process.platform === "win32"
         ? "cmd"
         : "xdg-open";
   const args = process.platform === "win32" ? ["/c", "start", "", url] : [url];
-  execFile(cmd, args, () => {
-    // best effort
-  });
+  try {
+    const child = execFile(cmd, args, () => {
+      // best effort
+    });
+    child.unref();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function maybeAutoOpenDashboard(swarmId: string, dashUrl: string): boolean {
+  if (LOCKED_MEMBER !== "coordinator") return false;
+  if (process.env.CODEX_SWARM_AUTO_OPEN === "0") return false;
+  if (openedSwarms.has(swarmId)) return false;
+  openedSwarms.add(swarmId);
+  return openInBrowser(dashUrl);
 }
 
 const server = new McpServer({
@@ -157,11 +173,13 @@ Actions:
           title: args.title,
           forceNew: args.force_new,
         });
+        const dashUrl = `${hubUrl}/?swarm=${encodeURIComponent(swarm.id)}`;
+        const opened = maybeAutoOpenDashboard(swarm.id, dashUrl);
         return {
           content: [
             {
               type: "text",
-              text: `${formatRoster(swarm)}\n\nDashboard: ${hubUrl}/?swarm=${encodeURIComponent(swarm.id)}`,
+              text: `${formatRoster(swarm)}\n\nDashboard: ${dashUrl}${opened ? " (auto-opened in browser)" : ""}`,
             },
           ],
         };
@@ -234,6 +252,7 @@ Actions:
             `- @${m.name} [${m.state}] model=${m.model || "default"} workspace=${m.workspaceMode} (${m.workspacePath})${m.gitBranch ? ` branch=${m.gitBranch}` : ""}`,
         );
         const dashUrl = `${hubUrl}/?swarm=${encodeURIComponent(data.swarm.id)}`;
+        const opened = maybeAutoOpenDashboard(data.swarm.id, dashUrl);
         return {
           content: [
             {
@@ -244,7 +263,7 @@ Actions:
                 ``,
                 `Brief posted on board (message IDs: ${data.messages.map((m) => `#${m.id}`).join(", ")}).`,
                 `Use swarm_board(action="wait") to wait for their updates without polling.`,
-                `Dashboard: ${dashUrl}`,
+                `Dashboard: ${dashUrl}${opened ? " (auto-opened in browser)" : ""}`,
               ].join("\n"),
             },
           ],
@@ -510,7 +529,10 @@ server.tool(
   "swarm_dashboard",
   `Get the live local Web Dashboard URL for monitoring the Swarm (real-time board, roster states, logs, worktree diffs, and human message posting), list all swarms, or open it in the browser.`,
   {
-    open: z.boolean().optional().describe("If true, open the dashboard URL in the local default browser."),
+    open: z
+      .boolean()
+      .optional()
+      .describe("Open the dashboard URL in the local default browser (defaults to true for coordinator; pass false to only return the URL)."),
     swarm_id: z.string().optional(),
     cwd: z.string().optional(),
   },
@@ -525,13 +547,19 @@ server.tool(
         ? `${hubUrl}/?swarm=${encodeURIComponent(activeId)}`
         : `${hubUrl}/`;
 
-      if (args.open) {
+      const shouldOpen =
+        args.open !== undefined
+          ? args.open
+          : LOCKED_MEMBER === "coordinator" && process.env.CODEX_SWARM_AUTO_OPEN !== "0";
+
+      if (shouldOpen) {
+        if (activeId) openedSwarms.add(activeId);
         openInBrowser(url);
       }
 
       const lines = [
         `Swarm Web Dashboard: ${url}`,
-        args.open ? "(Opened in default browser.)" : null,
+        shouldOpen ? "(Opened in default browser.)" : null,
         ``,
         `Recorded swarms (${list.swarms.length}):`,
         ...list.swarms.slice(0, 15).map((s) => {

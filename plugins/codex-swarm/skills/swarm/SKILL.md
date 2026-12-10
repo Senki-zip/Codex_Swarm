@@ -25,11 +25,10 @@ Use the `swarm`, `swarm_board`, `swarm_workspace`, and `swarm_dashboard` MCP too
    ```
    *(Pass `force_new: true` if you want a fresh swarm in a repo that already had an older swarm.)*
 
-2. **Optionally open or share the live Web Dashboard**:
-   ```
-   swarm_dashboard(open=false)
-   ```
-   Share the `http://127.0.0.1:<port>/?swarm=...` link with the user so they can watch live board messages, worker logs, and diffs.
+2. **Surface the live Web Dashboard to the user immediately**:
+   - `swarm(action="title")` / first `swarm(action="add")` automatically launches the local Web Dashboard in the browser and returns `Dashboard: http://127.0.0.1:<port>/?swarm=<id>`.
+   - **ALWAYS include that clickable Dashboard URL in your reply to the user** so they can monitor live board messages, worker logs, and worktree diffs (since Codex itself does not render a built-in Swarm sidebar pane).
+   - If the user asks to open or view the dashboard at any time, call `swarm_dashboard(open=true)`.
 
 3. **Spawn workers with clear ownership boundaries & DoD**:
    - **Authors editing/building in parallel**: use `workspace: "share"` (Git worktree sharing object store) or `workspace: "branch"` (full isolated Git clone).

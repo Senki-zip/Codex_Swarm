@@ -1,17 +1,30 @@
 #!/usr/bin/env node
 import fs from "node:fs";
-import path from "node:path";
 import { getHubInfoPath, getStateRoot } from "../paths.js";
-import { startSwarmHub } from "./server.js";
+import { startSwarmHub, SwarmHubHandle } from "./server.js";
+
+const DEFAULT_HUB_PORT = 17381;
+
+async function startWithPreferredPort(): Promise<SwarmHubHandle> {
+  const portEnv = process.env.CODEX_SWARM_HUB_PORT;
+  if (portEnv !== undefined && portEnv.trim() !== "") {
+    const parsed = Number(portEnv);
+    return await startSwarmHub({
+      port: Number.isFinite(parsed) ? parsed : 0,
+      host: "127.0.0.1",
+    });
+  }
+
+  // Prefer a stable bookmarkable local port first; fall back to ephemeral port if occupied.
+  try {
+    return await startSwarmHub({ port: DEFAULT_HUB_PORT, host: "127.0.0.1" });
+  } catch {
+    return await startSwarmHub({ port: 0, host: "127.0.0.1" });
+  }
+}
 
 async function main(): Promise<void> {
-  const portEnv = process.env.CODEX_SWARM_HUB_PORT;
-  const requestedPort = portEnv ? Number(portEnv) : 0;
-
-  const hub = await startSwarmHub({
-    port: Number.isFinite(requestedPort) ? requestedPort : 0,
-    host: "127.0.0.1",
-  });
+  const hub = await startWithPreferredPort();
 
   fs.mkdirSync(getStateRoot(), { recursive: true });
   const infoPath = getHubInfoPath();
@@ -19,7 +32,6 @@ async function main(): Promise<void> {
   fs.writeFileSync(tmpPath, JSON.stringify(hub.info, null, 2) + "\n", "utf8");
   fs.renameSync(tmpPath, infoPath);
 
-  // Print URL for supervisor / user
   process.stdout.write(JSON.stringify(hub.info) + "\n");
 
   const cleanup = async () => {
@@ -42,6 +54,8 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
-  process.stderr.write(`codex-swarm-hub fatal error: ${err instanceof Error ? err.stack || err.message : String(err)}\n`);
+  process.stderr.write(
+    `codex-swarm-hub fatal error: ${err instanceof Error ? err.stack || err.message : String(err)}\n`,
+  );
   process.exit(1);
 });

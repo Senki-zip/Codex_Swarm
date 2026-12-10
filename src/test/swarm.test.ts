@@ -292,6 +292,7 @@ describe("codex-swarm end-to-end orchestration, git isolation, permissions & MCP
         CODEX_SWARM_HUB_URL: hub.info.url,
         CODEX_SWARM_HOME: stateRoot,
         CODEX_SWARM_CWD: repoDir,
+        CODEX_SWARM_AUTO_OPEN: "0",
       },
     });
     const client = new Client({ name: "test-client", version: "1.0.0" });

@@ -47,10 +47,13 @@ codex mcp add swarm -- /usr/local/bin/node "$(pwd)/dist/mcp/index.js"
 ## CLI Helpers
 
 ```bash
-node dist/cli.js status      # List swarms and worker states
-node dist/cli.js dashboard   # Print & open live Web Dashboard URL
-node dist/cli.js stop-hub    # Stop background local Hub daemon
+node dist/cli.js status            # List swarms, dashboard URLs, and worker states
+node dist/cli.js watch             # Live terminal watch mode (roster + board updates)
+node dist/cli.js dashboard         # Print & open live Web Dashboard URL (default port 17381)
+node dist/cli.js stop-hub          # Stop background local Hub daemon
 ```
+
+> **Note on Visual Dashboard**: Codex does not expose a native sidebar UI API for third-party MCP servers, so `codex-swarm` automatically opens its local Web Dashboard (`http://127.0.0.1:17381/?swarm=<id>`) in your default browser when a swarm starts. Set `CODEX_SWARM_AUTO_OPEN=0` to disable auto-opening.
 
 ## Development & Tests
 
