@@ -1,0 +1,23 @@
+{
+  "name": "codex-swarm",
+  "version": "1.0.0",
+  "description": "AGY-style multi-agent Swarm orchestration for Codex: shared message board with @mention wakeup, isolated git worktree/clone workspaces, worker fork/resume, model hot-switching, helper permissions, and a live local Web Dashboard.",
+  "author": {
+    "name": "Local Codex Swarm"
+  },
+  "license": "MIT",
+  "mcpServers": "./.mcp.json",
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Codex Swarm",
+    "shortDescription": "Multi-agent Swarm board, isolated git worktrees, @mention wakeup, and live dashboard",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Read",
+      "Write"
+    ],
+    "defaultPrompt": [
+      "Use the Codex Swarm tools to coordinate parallel workers on a shared message board with isolated git worktrees."
+    ]
+  }
+}

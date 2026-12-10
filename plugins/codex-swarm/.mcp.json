@@ -1,0 +1,27 @@
+{
+  "mcpServers": {
+    "swarm": {
+      "command": "node",
+      "args": [
+        "../../dist/mcp/index.js"
+      ],
+      "enabled": true,
+      "default_tools_approval_mode": "approve",
+      "env_vars": [
+        "CODEX_SWARM_HUB_URL",
+        "CODEX_SWARM_ID",
+        "CODEX_SWARM_MEMBER",
+        "CODEX_SWARM_CWD",
+        "CODEX_SWARM_ROOT_CWD",
+        "CODEX_SWARM_HOME",
+        "CODEX_SWARM_CODEX_BIN",
+        "CODEX_HOME",
+        "CODEX_CLI_PATH",
+        "HOME",
+        "PATH"
+      ],
+      "startup_timeout_sec": 15,
+      "tool_timeout_sec": 3600
+    }
+  }
+}

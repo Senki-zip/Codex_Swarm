@@ -1,0 +1,29 @@
+{
+  "name": "codex-swarm",
+  "version": "1.0.0",
+  "description": "AGY-style multi-agent Swarm MCP server, local Hub, live Web Dashboard, and native Codex plugin.",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "codex-swarm-mcp": "./dist/mcp/index.js",
+    "codex-swarm-hub": "./dist/hub/cli.js",
+    "codex-swarm": "./dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && chmod +x dist/mcp/index.js dist/hub/cli.js dist/cli.js",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "npm run build && node --test dist/test/*.test.js",
+    "dev:hub": "node --enable-source-maps dist/hub/cli.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.1",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.3"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

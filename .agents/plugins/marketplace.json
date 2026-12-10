@@ -1,0 +1,20 @@
+{
+  "name": "local-codex-swarm",
+  "interface": {
+    "displayName": "Codex Swarm (Local)"
+  },
+  "plugins": [
+    {
+      "name": "codex-swarm",
+      "source": {
+        "source": "local",
+        "path": "./plugins/codex-swarm"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}
