@@ -7,6 +7,8 @@ import { SwarmHubClient } from "../hub/client.js";
 import {
   BoardMessage,
   CodexModelInfo,
+  formatTokenCount,
+  formatUsageSummary,
   MemberRecord,
   MergeWorkspaceResult,
   SwarmState,
@@ -32,23 +34,34 @@ function buildCtx(input: { swarm_id?: string; cwd?: string }) {
 
 function formatRoster(swarm: SwarmState): string {
   const members = Object.values(swarm.members);
+  const b = swarm.budget;
   const lines = [
     `Swarm: ${swarm.title} (${swarm.id})`,
     `Root: ${swarm.rootCwd}${swarm.gitRoot ? ` (git: ${swarm.gitRoot})` : " (non-git)"}`,
     `Caller: @${LOCKED_MEMBER}`,
+    b
+      ? `Budget: maxConcurrency=${b.maxConcurrency}, defaultEffort=${b.defaultReasoningEffort}, compact=${formatTokenCount(b.defaultCompactTokenLimit)}, maxTurns=${b.defaultMaxTurns || "∞"}${b.maxSwarmOutputTokens ? `, maxOut=${formatTokenCount(b.maxSwarmOutputTokens)}` : ""}${b.maxSwarmUncachedInputTokens ? `, maxUncachedIn=${formatTokenCount(b.maxSwarmUncachedInputTokens)}` : ""}`
+      : null,
+    swarm.usage ? `Total Usage: ${formatUsageSummary(swarm.usage)}` : null,
     ``,
     `Members (${members.length}):`,
-  ];
+  ].filter((x): x is string => x !== null);
   for (const m of members) {
     const parts = [
       `- @${m.name} [${m.state}]`,
       `role=${m.role}`,
       `model=${m.model || "default"}`,
+      m.role === "worker" ? `effort=${m.reasoningEffort || "medium"}` : null,
       `workspace=${m.workspaceMode}`,
-    ];
+    ].filter((x): x is string => x !== null);
     if (m.spawnedBy) parts.push(`by=@${m.spawnedBy}`);
     if (m.gitBranch) parts.push(`branch=${m.gitBranch}`);
-    if (m.turnCount > 0) parts.push(`turns=${m.turnCount}`);
+    if (m.turnCount > 0) parts.push(`turns=${m.turnCount}/${m.maxTurns || "∞"}`);
+    if (m.usage && (m.usage.inputTokens > 0 || m.usage.outputTokens > 0)) {
+      parts.push(
+        `tokens(in=${formatTokenCount(m.usage.inputTokens)},out=${formatTokenCount(m.usage.outputTokens)})`,
+      );
+    }
     if (m.pendingMentions.length > 0) parts.push(`queued_mentions=${m.pendingMentions.length}`);
     if (m.lastError) parts.push(`error="${m.lastError.slice(0, 120)}"`);
     lines.push(parts.join(" | "));
@@ -110,9 +123,10 @@ Actions:
 - models: List available Codex models from local models_cache.json (set all:true to include hidden models).
 - add: Spawn a worker under a roster name (or <name>-1..<name>-<k> when n or tasks is set), post brief publicly on the board as an @mention, and run it via codex exec (or codex exec fork when fork is set). Workspace modes: inherit (shared cwd), share (git worktree sharing object store), branch (isolated git clone). Workers may also call add to spawn helpers for their own work.
 - model: Switch a waiting/stopped worker (or self) to another model while keeping its conversation history, and resume unfinished work on the new model.
+- config: Tune swarm quota/cost guardrails (coordinator only): max_concurrency (default 3), reasoning_effort default (default medium), compact_token_limit (default 160000), max_turns (default 6), max_output_tokens, max_uncached_input_tokens.
 - kill: Permanently terminate a worker and delete its share/branch workspace (land its changes first!). Does not kill helpers. Workers may only kill workers they added.`,
   {
-    action: z.enum(["status", "models", "add", "model", "kill", "title"]),
+    action: z.enum(["status", "models", "add", "model", "kill", "title", "config"]),
     name: z
       .string()
       .optional()
@@ -127,6 +141,43 @@ Actions:
       .string()
       .optional()
       .describe("Model slug or display name for add and model. Omit to inherit caller/default model."),
+    reasoning_effort: z
+      .enum(["low", "medium", "high", "xhigh", "max", "inherit"])
+      .optional()
+      .describe('Reasoning effort for add (or swarm default in action=config). Defaults to "medium" to save quota; use "low" for simple reads/audits.'),
+    compact_token_limit: z
+      .number()
+      .int()
+      .min(32000)
+      .optional()
+      .describe("Auto-compaction threshold for worker context window (default 160000 instead of 900000 to curb O(N^2) token replay)."),
+    max_turns: z
+      .number()
+      .int()
+      .min(0)
+      .optional()
+      .describe("Max turns per worker before budget guard pauses it (default 6; 0 = unlimited)."),
+    max_concurrency: z
+      .number()
+      .int()
+      .min(1)
+      .max(16)
+      .optional()
+      .describe("For action=config: max concurrent running workers (default 3; excess workers queue cleanly)."),
+    max_output_tokens: z
+      .number()
+      .int()
+      .min(1000)
+      .nullable()
+      .optional()
+      .describe("For action=config: optional hard cap on cumulative swarm output tokens (null to clear)."),
+    max_uncached_input_tokens: z
+      .number()
+      .int()
+      .min(10000)
+      .nullable()
+      .optional()
+      .describe("For action=config: optional hard cap on cumulative swarm uncached input tokens (null to clear)."),
     reason: z
       .string()
       .optional()
@@ -231,6 +282,20 @@ Actions:
         };
       }
 
+      if (args.action === "config") {
+        const swarm = await hubClient.rpc<SwarmState>("config", ctx, {
+          maxConcurrency: args.max_concurrency,
+          defaultReasoningEffort: args.reasoning_effort,
+          defaultCompactTokenLimit: args.compact_token_limit,
+          defaultMaxTurns: args.max_turns,
+          maxSwarmOutputTokens: args.max_output_tokens,
+          maxSwarmUncachedInputTokens: args.max_uncached_input_tokens,
+        });
+        return {
+          content: [{ type: "text", text: `Updated swarm budget/config:\n\n${formatRoster(swarm)}` }],
+        };
+      }
+
       if (args.action === "add") {
         const data = await hubClient.rpc<{
           swarm: SwarmState;
@@ -240,6 +305,9 @@ Actions:
           name: args.name,
           brief: args.brief,
           model: args.model,
+          reasoningEffort: args.reasoning_effort,
+          compactTokenLimit: args.compact_token_limit,
+          maxTurns: args.max_turns,
           workspace: args.workspace,
           fork: args.fork,
           n: args.n,
@@ -249,7 +317,7 @@ Actions:
 
         const addedLines = data.added.map(
           (m) =>
-            `- @${m.name} [${m.state}] model=${m.model || "default"} workspace=${m.workspaceMode} (${m.workspacePath})${m.gitBranch ? ` branch=${m.gitBranch}` : ""}`,
+            `- @${m.name} [${m.state}] model=${m.model || "default"} effort=${m.reasoningEffort} workspace=${m.workspaceMode} (${m.workspacePath})${m.gitBranch ? ` branch=${m.gitBranch}` : ""}`,
         );
         const dashUrl = `${hubUrl}/?swarm=${encodeURIComponent(data.swarm.id)}`;
         const opened = maybeAutoOpenDashboard(data.swarm.id, dashUrl);
@@ -330,6 +398,10 @@ server.tool(
   {
     action: z.enum(["post", "read", "wait"]),
     message: z.string().optional().describe("Message content for action=post. Include @<name> or @all to wake workers."),
+    fresh_session: z
+      .boolean()
+      .optional()
+      .describe("For action=post: wake mentioned workers in a FRESH Codex session instead of resuming prior history (saves massive tokens when starting a new phase whose prior outputs are already on disk)."),
     since_id: z.number().int().min(0).optional().describe("Only return messages with id > since_id."),
     limit: z.number().int().min(1).max(200).optional().describe("Maximum messages to return for action=read."),
     mentions_only: z
@@ -363,7 +435,10 @@ server.tool(
           message: BoardMessage;
           wokenWorkers: string[];
           queuedWorkers: string[];
-        }>("post", ctx, { content: args.message });
+        }>("post", ctx, {
+          content: args.message,
+          freshSession: args.fresh_session,
+        });
         return {
           content: [
             {

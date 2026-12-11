@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import { SwarmHubClient } from "./hub/client.js";
 import { getHubInfoPath } from "./paths.js";
-import { BoardMessage, HubInfo, SwarmState } from "./types.js";
+import { BoardMessage, formatTokenCount, formatUsageSummary, HubInfo, SwarmState } from "./types.js";
 
 function openUrl(url: string): void {
   const cmd =
@@ -37,6 +37,9 @@ async function watchSwarms(client: SwarmHubClient, targetSwarmId?: string): Prom
     }
     console.log(`Swarm: ${active.title} (${active.id})`);
     console.log(`Root : ${active.rootCwd}`);
+    if (active.usage) {
+      console.log(`Usage: ${formatUsageSummary(active.usage)}`);
+    }
     console.log("-".repeat(78));
     console.log("ROSTER:");
     for (const m of Object.values(active.members)) {
@@ -48,8 +51,12 @@ async function watchSwarms(client: SwarmHubClient, targetSwarmId?: string): Prom
             : m.state === "stopped"
               ? "\x1b[33m[stopped]\x1b[0m"
               : "\x1b[31m[killed]\x1b[0m";
+      const tokStr =
+        m.usage && (m.usage.inputTokens > 0 || m.usage.outputTokens > 0)
+          ? `  tok(in=${formatTokenCount(m.usage.inputTokens)},out=${formatTokenCount(m.usage.outputTokens)})`
+          : "";
       console.log(
-        `  @${m.name.padEnd(16)} ${badge}  model=${m.model || "default"}  ws=${m.workspaceMode}  turns=${m.turnCount}${m.gitBranch ? `  branch=${m.gitBranch}` : ""}`,
+        `  @${m.name.padEnd(16)} ${badge}  ${m.model || "default"}(${m.reasoningEffort || "medium"})  ws=${m.workspaceMode}  turns=${m.turnCount}${tokStr}`,
       );
     }
 

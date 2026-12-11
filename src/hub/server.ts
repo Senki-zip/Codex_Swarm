@@ -199,11 +199,51 @@ export async function startSwarmHub(options?: {
           case "models":
             result = engine.listModels(Boolean(params.all));
             break;
+          case "config":
+            result = await engine.configureBudget(callerCtx, {
+              maxConcurrency:
+                typeof params.maxConcurrency === "number" ? params.maxConcurrency : undefined,
+              defaultReasoningEffort: params.defaultReasoningEffort as
+                | "low"
+                | "medium"
+                | "high"
+                | "xhigh"
+                | "max"
+                | "inherit"
+                | undefined,
+              defaultCompactTokenLimit:
+                typeof params.defaultCompactTokenLimit === "number"
+                  ? params.defaultCompactTokenLimit
+                  : undefined,
+              defaultMaxTurns:
+                typeof params.defaultMaxTurns === "number" ? params.defaultMaxTurns : undefined,
+              maxSwarmOutputTokens:
+                params.maxSwarmOutputTokens === null || typeof params.maxSwarmOutputTokens === "number"
+                  ? (params.maxSwarmOutputTokens as number | null)
+                  : undefined,
+              maxSwarmUncachedInputTokens:
+                params.maxSwarmUncachedInputTokens === null ||
+                typeof params.maxSwarmUncachedInputTokens === "number"
+                  ? (params.maxSwarmUncachedInputTokens as number | null)
+                  : undefined,
+            });
+            break;
           case "add":
             result = await engine.addWorkers(callerCtx, {
               name: String(params.name || ""),
               brief: String(params.brief || ""),
               model: typeof params.model === "string" ? params.model : undefined,
+              reasoningEffort: params.reasoningEffort as
+                | "low"
+                | "medium"
+                | "high"
+                | "xhigh"
+                | "max"
+                | "inherit"
+                | undefined,
+              compactTokenLimit:
+                typeof params.compactTokenLimit === "number" ? params.compactTokenLimit : undefined,
+              maxTurns: typeof params.maxTurns === "number" ? params.maxTurns : undefined,
               workspace: params.workspace as "inherit" | "share" | "branch" | undefined,
               fork: typeof params.fork === "string" ? params.fork : undefined,
               n: typeof params.n === "number" ? params.n : undefined,
@@ -226,7 +266,9 @@ export async function startSwarmHub(options?: {
             result = await engine.killWorker(callerCtx, String(params.name || ""));
             break;
           case "post":
-            result = await engine.postToBoard(callerCtx, String(params.content || ""));
+            result = await engine.postToBoard(callerCtx, String(params.content || ""), {
+              freshSession: Boolean(params.freshSession),
+            });
             break;
           case "read":
             result = await engine.readBoard(callerCtx, {

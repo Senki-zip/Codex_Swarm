@@ -64,8 +64,22 @@ if (assignmentSection.includes("MAKE_BRANCH_EDIT")) {
   fs.writeFileSync(path.join(cwd, "feature-branch.txt"), "hello from branch clone\\n", "utf8");
 }
 
+if (assignmentSection.includes("SIMULATE_FAIL")) {
+  console.error("simulated websocket disconnect");
+  process.exit(1);
+}
+
 const reply = \`Completed \${subMode} turn for @\${member} using model=\${model || "default"}\`;
 console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: reply } }));
+console.log(JSON.stringify({
+  type: "turn.completed",
+  usage: {
+    input_tokens: 12000,
+    cached_input_tokens: 8000,
+    output_tokens: 500,
+    reasoning_output_tokens: 120,
+  },
+}));
 if (outFile) {
   fs.writeFileSync(outFile, reply, "utf8");
 }
@@ -313,12 +327,73 @@ describe("codex-swarm end-to-end orchestration, git isolation, permissions & MCP
 
       const dashRes = await client.callTool({
         name: "swarm_dashboard",
-        arguments: { cwd: repoDir },
+        arguments: { cwd: repoDir, open: false },
       });
       const dashText = (dashRes.content as Array<{ text?: string }>)[0]?.text || "";
       assert.ok(dashText.includes(hub.info.url));
     } finally {
       await client.close();
     }
+  });
+
+  it("enforces reasoning effort, compact limit, fresh_session, concurrency queue, budget caps, and error stop", async () => {
+    const coordCtx = { member: "coordinator", cwd: repoDir };
+    const swarm = await hub.engine.setTitle(coordCtx, "Quota Guard Test", true);
+    const sCtx = { swarmId: swarm.id, member: "coordinator", cwd: repoDir };
+
+    // Configure tight concurrency=1 and budget cap
+    await hub.engine.configureBudget(sCtx, {
+      maxConcurrency: 1,
+      defaultReasoningEffort: "low",
+      defaultCompactTokenLimit: 96_000,
+      defaultMaxTurns: 3,
+      maxSwarmOutputTokens: 1500,
+    });
+
+    // Spawn 2 workers under concurrency=1 (second queues then drains)
+    await hub.engine.addWorkers(sCtx, {
+      name: "opt",
+      brief: "Audit slice efficiently",
+      tasks: ["s1", "s2"],
+    });
+    await hub.engine.waitBoard(sCtx, {
+      waitForWorkers: ["opt-1", "opt-2"],
+      timeoutSec: 15,
+    });
+
+    const opt1Inv = readInvocations().find((i) => i.member === "opt-1");
+    assert.ok(opt1Inv);
+    assert.ok(opt1Inv.args.includes('model_reasoning_effort="low"'));
+    assert.ok(opt1Inv.args.includes("model_auto_compact_token_limit=96000"));
+
+    // Verify token telemetry recorded on both member and swarm
+    const refreshed = hub.store.requireSwarm(swarm.id);
+    assert.equal(refreshed.members["opt-1"].usage.inputTokens, 12000);
+    assert.equal(refreshed.members["opt-1"].usage.outputTokens, 500);
+    assert.equal(refreshed.usage.outputTokens, 1000); // 2 workers * 500
+
+    // Wake opt-1 with freshSession=true -> must invoke `exec` rather than `resume`
+    await hub.engine.postToBoard(sCtx, "@opt-1 start phase 2 cleanly", { freshSession: true });
+    await hub.engine.waitBoard(sCtx, { waitForWorkers: ["opt-1"], timeoutSec: 15 });
+    const opt1Invs = readInvocations().filter((i) => i.member === "opt-1");
+    assert.equal(opt1Invs.length, 2);
+    assert.equal(opt1Invs[1].subMode, "exec");
+
+    // Swarm output is now 1500 === maxSwarmOutputTokens (1500) -> next wakeup must be paused by budget guard
+    await hub.engine.postToBoard(sCtx, "@opt-2 try one more turn");
+    const opt2After = hub.store.requireSwarm(swarm.id).members["opt-2"];
+    assert.equal(opt2After.state, "stopped");
+    assert.ok(opt2After.lastError?.includes("Swarm output token budget reached"));
+
+    // Clear budget cap and verify error does NOT auto-retry loop
+    await hub.engine.configureBudget(sCtx, { maxSwarmOutputTokens: null });
+    await hub.engine.addWorkers(sCtx, {
+      name: "flaky",
+      brief: "SIMULATE_FAIL trigger error exit",
+    });
+    await hub.engine.waitBoard(sCtx, { waitForWorkers: ["flaky"], timeoutSec: 15 });
+    const flaky = hub.store.requireSwarm(swarm.id).members.flaky;
+    assert.equal(flaky.state, "stopped");
+    assert.equal(flaky.turnCount, 1);
   });
 });

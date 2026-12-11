@@ -287,6 +287,7 @@ export function renderDashboardHtml(): string {
       <select id="swarmSelect"></select>
     </div>
     <div class="header-meta">
+      <span id="usageBadge" style="font-family:var(--mono);color:var(--green)"></span>
       <span id="rootCwd"></span>
       <button id="refreshBtn">Refresh</button>
     </div>
@@ -426,8 +427,10 @@ export function renderDashboardHtml(): string {
       });
       es.addEventListener("swarm_updated", (e) => {
         const evt = JSON.parse(e.data);
-        if (state.swarm && evt.payload.title) {
-          state.swarm.title = evt.payload.title;
+        if (state.swarm) {
+          if (evt.payload.title) state.swarm.title = evt.payload.title;
+          if (evt.payload.usage) state.swarm.usage = evt.payload.usage;
+          if (evt.payload.budget) state.swarm.budget = evt.payload.budget;
           renderHeader();
         }
       });
@@ -441,13 +444,34 @@ export function renderDashboardHtml(): string {
       });
     }
 
+    function fmtTok(n) {
+      n = Number(n || 0);
+      if (n >= 1000000) return (n / 1000000).toFixed(2) + "M";
+      if (n >= 1000) return (n / 1000).toFixed(1) + "K";
+      return String(n);
+    }
+
+    function fmtUsage(u) {
+      if (!u) return "";
+      const inp = Number(u.inputTokens || 0);
+      const cached = Number(u.cachedInputTokens || 0);
+      const out = Number(u.outputTokens || 0);
+      if (inp === 0 && out === 0) return "";
+      const pct = inp > 0 ? Math.round((cached / inp) * 100) : 0;
+      return "in " + fmtTok(inp) + " (" + pct + "% cached) · out " + fmtTok(out);
+    }
+
     function renderHeader() {
       if (!state.swarm) {
         $("rootCwd").textContent = "";
+        $("usageBadge").textContent = "";
         $("boardTitle").textContent = "Message Board";
         return;
       }
       $("rootCwd").textContent = state.swarm.rootCwd;
+      const uTxt = fmtUsage(state.swarm.usage);
+      const b = state.swarm.budget;
+      $("usageBadge").textContent = (uTxt ? uTxt : "0 tokens") + (b ? " · cap:" + b.maxConcurrency + " eff:" + b.defaultReasoningEffort : "");
       $("boardTitle").textContent = state.swarm.title + " · " + state.swarm.id;
     }
 
@@ -469,9 +493,10 @@ export function renderDashboardHtml(): string {
             '<span class="pill ' + esc(m.state) + '">' + esc(m.state) + '</span>' +
           '</div>' +
           '<div class="member-meta">' +
-            'model: ' + esc(m.model || "default") + '<br/>' +
+            'model: ' + esc(m.model || "default") + (m.reasoningEffort ? ' (' + esc(m.reasoningEffort) + ')' : '') + '<br/>' +
             'ws: ' + esc(m.workspaceMode) + (m.gitBranch ? ' (' + esc(m.gitBranch) + ')' : '') + '<br/>' +
-            'turns: ' + esc(m.turnCount) + (m.spawnedBy ? ' · by @' + esc(m.spawnedBy) : '') +
+            'turns: ' + esc(m.turnCount) + (m.maxTurns ? '/' + esc(m.maxTurns) : '') + (m.spawnedBy ? ' · by @' + esc(m.spawnedBy) : '') +
+            (fmtUsage(m.usage) ? '<br/><span style="color:var(--green)">' + esc(fmtUsage(m.usage)) + '</span>' : '') +
           '</div>' +
           (m.lastError ? '<div class="member-meta" style="color:var(--red);margin-top:4px">' + esc(m.lastError.slice(0, 140)) + '</div>' : '') +
           (m.role === "worker" ? '<div class="member-actions">' +

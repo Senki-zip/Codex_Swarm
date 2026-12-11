@@ -70,7 +70,21 @@ Use the `swarm`, `swarm_board`, `swarm_workspace`, and `swarm_dashboard` MCP too
      ```
    - Remember: `kill` is permanent and deletes `share`/`branch` workspaces immediately.
 
-## 3. Worker & Helper Rules
+## 3. Quota & Token Optimization Rules (IMPORTANT)
+
+Parallel workers multiply token spend if left unchecked. Always follow these guardrails:
+1. **Pick the lowest sufficient `reasoning_effort`**:
+   - Workers default to `reasoning_effort: "medium"` and `compact_token_limit: 160000` (overriding high global defaults like `high` / `900000`).
+   - For read-only audits, searching, log parsing, or straightforward sharded tasks, explicitly pass `reasoning_effort: "low"`. Reserve `"high"` only for hard architecture/debugging tasks.
+2. **Use `fresh_session: true` across distinct phases**:
+   - When Phase 1 has already written its findings to disk (e.g., `work/audit-1.md`) and you assign a new Phase 2 task to the same worker, call `swarm_board(action="post", message="@audit-1 ...", fresh_session=true)` (or spawn a new worker) instead of `resume` — avoiding replaying a 150K+ Phase 1 transcript on every Phase 2 tool call.
+3. **Keep concurrency & shard counts lean**:
+   - Default `max_concurrency` is `3` (excess workers queue automatically to avoid rate limits and WebSocket disconnects). Use `swarm(action="config", max_concurrency=..., max_output_tokens=...)` to set explicit budget caps on large jobs.
+4. **Tell workers to batch shell commands**:
+   - In every `brief`, remind workers to combine related file reads/checks into one script rather than dozens of small shell commands, and to keep board posts brief (summary + file paths).
+5. **Kill finished workers promptly** once their changes/reports are merged so stray `@all` mentions never accidentally wake them up.
+
+## 4. Worker & Helper Rules
 
 - Workers can call `swarm(action="status"|"models"|"add")`, `swarm_board(...)`, and `swarm_workspace(...)`.
 - A worker may `kill` or switch `model` **only** for itself (for `model`) or helper workers it spawned (`spawnedBy === self`).

@@ -4,12 +4,66 @@ export type WorkerState = "waiting" | "working" | "stopped" | "killed";
 
 export type SandboxMode = "read-only" | "workspace-write" | "danger-full-access";
 
+export type ReasoningEffort = "low" | "medium" | "high" | "xhigh" | "max" | "inherit";
+
+export interface TokenUsage {
+  inputTokens: number;
+  cachedInputTokens: number;
+  outputTokens: number;
+  reasoningOutputTokens: number;
+}
+
+export function emptyTokenUsage(): TokenUsage {
+  return {
+    inputTokens: 0,
+    cachedInputTokens: 0,
+    outputTokens: 0,
+    reasoningOutputTokens: 0,
+  };
+}
+
+export interface SwarmBudgetConfig {
+  /** Maximum workers running `codex exec` concurrently (default: 3). */
+  maxConcurrency: number;
+  /** Default reasoning effort for newly spawned workers (default: "medium"). */
+  defaultReasoningEffort: ReasoningEffort;
+  /** Auto-compaction threshold passed via `-c model_auto_compact_token_limit` (default: 160000). */
+  defaultCompactTokenLimit: number;
+  /** Default max turns per worker before requiring explicit coordinator override (default: 6). */
+  defaultMaxTurns: number;
+  /** Optional hard cap on cumulative swarm output tokens (null = unlimited). */
+  maxSwarmOutputTokens: number | null;
+  /** Optional hard cap on cumulative swarm non-cached input tokens (null = unlimited). */
+  maxSwarmUncachedInputTokens: number | null;
+}
+
+export function defaultSwarmBudgetConfig(): SwarmBudgetConfig {
+  const envConc = Number(process.env.CODEX_SWARM_MAX_CONCURRENCY);
+  const envCompact = Number(process.env.CODEX_SWARM_COMPACT_LIMIT);
+  const envTurns = Number(process.env.CODEX_SWARM_MAX_TURNS);
+  const envEffort = process.env.CODEX_SWARM_DEFAULT_EFFORT as ReasoningEffort | undefined;
+  const validEfforts: ReasoningEffort[] = ["low", "medium", "high", "xhigh", "max", "inherit"];
+  return {
+    maxConcurrency: Number.isFinite(envConc) && envConc >= 1 ? Math.min(16, Math.floor(envConc)) : 3,
+    defaultReasoningEffort:
+      envEffort && validEfforts.includes(envEffort) ? envEffort : "medium",
+    defaultCompactTokenLimit:
+      Number.isFinite(envCompact) && envCompact >= 32_000 ? Math.floor(envCompact) : 160_000,
+    defaultMaxTurns: Number.isFinite(envTurns) && envTurns >= 1 ? Math.floor(envTurns) : 6,
+    maxSwarmOutputTokens: null,
+    maxSwarmUncachedInputTokens: null,
+  };
+}
+
 export interface MemberRecord {
   name: string;
   role: "coordinator" | "worker";
   spawnedBy: string | null;
   state: WorkerState;
   model: string | null;
+  reasoningEffort: ReasoningEffort;
+  compactTokenLimit: number;
+  maxTurns: number;
   workspaceMode: WorkspaceMode;
   workspacePath: string;
   baseCommit: string | null;
@@ -20,7 +74,8 @@ export interface MemberRecord {
   taskSlice: string | null;
   sandbox: SandboxMode;
   turnCount: number;
-  pendingMentions: number[]; // board message IDs queued while working
+  usage: TokenUsage;
+  pendingMentions: number[]; // board message IDs queued while working/throttled
   lastReadMessageId: number;
   lastError: string | null;
   lastSummary: string | null;
@@ -47,6 +102,8 @@ export interface SwarmState {
   gitRoot: string | null;
   createdAt: string;
   updatedAt: string;
+  budget: SwarmBudgetConfig;
+  usage: TokenUsage;
   members: Record<string, MemberRecord>;
   nextMessageId: number;
 }
@@ -138,11 +195,22 @@ export function validateWorkerName(name: string): { ok: true } | { ok: false; er
 
 export function extractMentions(content: string): string[] {
   const found = new Set<string>();
-  // Match @name not preceded by alphanumeric/email char
   const regex = /(?:^|[^a-zA-Z0-9._-])@([a-z0-9][a-z0-9_-]{0,23})\b/g;
   let match: RegExpExecArray | null;
   while ((match = regex.exec(content)) !== null) {
     found.add(match[1]);
   }
   return Array.from(found);
+}
+
+export function formatTokenCount(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
+  return String(n);
+}
+
+export function formatUsageSummary(u: TokenUsage): string {
+  const uncached = Math.max(0, u.inputTokens - u.cachedInputTokens);
+  const cachePct = u.inputTokens > 0 ? Math.round((u.cachedInputTokens / u.inputTokens) * 100) : 0;
+  return `in=${formatTokenCount(u.inputTokens)} (uncached=${formatTokenCount(uncached)}, cache=${cachePct}%), out=${formatTokenCount(u.outputTokens)} (reasoning=${formatTokenCount(u.reasoningOutputTokens)})`;
 }

@@ -14,10 +14,14 @@ import {
 } from "./paths.js";
 import {
   BoardMessage,
+  defaultSwarmBudgetConfig,
+  emptyTokenUsage,
   extractMentions,
   MemberRecord,
+  SwarmBudgetConfig,
   SwarmEvent,
   SwarmState,
+  TokenUsage,
   WorkerLogEntry,
 } from "./types.js";
 
@@ -76,8 +80,33 @@ export class SwarmStore extends EventEmitter {
       try {
         const state = JSON.parse(fs.readFileSync(statePath, "utf8")) as SwarmState;
         let dirty = false;
+        // Backfill new budget/usage fields for swarms created by earlier versions
+        if (!state.budget) {
+          state.budget = defaultSwarmBudgetConfig();
+          dirty = true;
+        }
+        if (!state.usage) {
+          state.usage = emptyTokenUsage();
+          dirty = true;
+        }
         // Any worker that was 'working' before hub restart is now 'stopped' (revivable on mention)
         for (const member of Object.values(state.members)) {
+          if (!member.usage) {
+            member.usage = emptyTokenUsage();
+            dirty = true;
+          }
+          if (!member.reasoningEffort) {
+            member.reasoningEffort = state.budget.defaultReasoningEffort;
+            dirty = true;
+          }
+          if (!member.compactTokenLimit) {
+            member.compactTokenLimit = state.budget.defaultCompactTokenLimit;
+            dirty = true;
+          }
+          if (!member.maxTurns) {
+            member.maxTurns = state.budget.defaultMaxTurns;
+            dirty = true;
+          }
           if (member.role === "worker" && (member.state === "working" || member.pid !== null)) {
             member.state = "stopped";
             member.pid = null;
@@ -135,12 +164,16 @@ export class SwarmStore extends EventEmitter {
     const shortRand = crypto.randomBytes(4).toString("hex");
     const id = params.swarmId || `swarm-${Date.now().toString(36)}-${shortRand}`;
     const resolvedCwd = path.resolve(params.rootCwd);
+    const budget = defaultSwarmBudgetConfig();
     const coordinator: MemberRecord = {
       name: "coordinator",
       role: "coordinator",
       spawnedBy: null,
       state: "waiting",
       model: params.coordinatorModel ?? null,
+      reasoningEffort: "inherit",
+      compactTokenLimit: budget.defaultCompactTokenLimit,
+      maxTurns: 0,
       workspaceMode: "inherit",
       workspacePath: resolvedCwd,
       baseCommit: null,
@@ -151,6 +184,7 @@ export class SwarmStore extends EventEmitter {
       taskSlice: null,
       sandbox: "workspace-write",
       turnCount: 0,
+      usage: emptyTokenUsage(),
       pendingMentions: [],
       lastReadMessageId: 0,
       lastError: null,
@@ -168,6 +202,8 @@ export class SwarmStore extends EventEmitter {
       gitRoot: params.gitRoot ? path.resolve(params.gitRoot) : null,
       createdAt: now,
       updatedAt: now,
+      budget,
+      usage: emptyTokenUsage(),
       members: { coordinator },
       nextMessageId: 1,
     };
@@ -231,6 +267,63 @@ export class SwarmStore extends EventEmitter {
       payload: { title: state.title },
     });
     return state;
+  }
+
+  public updateBudget(
+    swarmId: string,
+    patch: Partial<SwarmBudgetConfig>,
+  ): SwarmState {
+    const state = this.requireSwarm(swarmId);
+    state.budget = { ...state.budget, ...patch };
+    state.updatedAt = new Date().toISOString();
+    this.persistState(swarmId);
+    this.emitEvent({
+      type: "swarm_updated",
+      swarmId,
+      timestamp: state.updatedAt,
+      payload: { budget: state.budget },
+    });
+    return state;
+  }
+
+  public recordUsage(swarmId: string, memberName: string, delta: Partial<TokenUsage>): void {
+    const state = this.swarms.get(swarmId);
+    if (!state) return;
+    const member = state.members[memberName];
+    if (!member) return;
+
+    const addIn = Math.max(0, delta.inputTokens ?? 0);
+    const addCached = Math.max(0, delta.cachedInputTokens ?? 0);
+    const addOut = Math.max(0, delta.outputTokens ?? 0);
+    const addReason = Math.max(0, delta.reasoningOutputTokens ?? 0);
+    if (addIn === 0 && addCached === 0 && addOut === 0 && addReason === 0) return;
+
+    member.usage.inputTokens += addIn;
+    member.usage.cachedInputTokens += addCached;
+    member.usage.outputTokens += addOut;
+    member.usage.reasoningOutputTokens += addReason;
+
+    state.usage.inputTokens += addIn;
+    state.usage.cachedInputTokens += addCached;
+    state.usage.outputTokens += addOut;
+    state.usage.reasoningOutputTokens += addReason;
+
+    const now = new Date().toISOString();
+    member.updatedAt = now;
+    state.updatedAt = now;
+    this.persistState(swarmId);
+    this.emitEvent({
+      type: "member_updated",
+      swarmId,
+      timestamp: now,
+      payload: member,
+    });
+    this.emitEvent({
+      type: "swarm_updated",
+      swarmId,
+      timestamp: now,
+      payload: { usage: state.usage },
+    });
   }
 
   public addMember(swarmId: string, member: MemberRecord): MemberRecord {

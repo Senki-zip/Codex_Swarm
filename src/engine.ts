@@ -9,9 +9,12 @@ import { SwarmStore } from "./store.js";
 import {
   BoardMessage,
   CodexModelInfo,
+  emptyTokenUsage,
   MemberRecord,
   MergeWorkspaceResult,
+  ReasoningEffort,
   SandboxMode,
+  SwarmBudgetConfig,
   SwarmEvent,
   SwarmState,
   validateWorkerName,
@@ -37,11 +40,23 @@ export interface AddWorkerInput {
   name: string;
   brief: string;
   model?: string;
+  reasoningEffort?: ReasoningEffort;
+  compactTokenLimit?: number;
+  maxTurns?: number;
   workspace?: WorkspaceMode;
   fork?: string;
   n?: number;
   tasks?: string[];
   sandbox?: SandboxMode;
+}
+
+export interface ConfigureBudgetInput {
+  maxConcurrency?: number;
+  defaultReasoningEffort?: ReasoningEffort;
+  defaultCompactTokenLimit?: number;
+  defaultMaxTurns?: number;
+  maxSwarmOutputTokens?: number | null;
+  maxSwarmUncachedInputTokens?: number | null;
 }
 
 export interface SwitchModelInput {
@@ -115,6 +130,47 @@ export class SwarmEngine {
       forceNew,
     });
     return this.store.setTitle(swarm.id, title.trim());
+  }
+
+  public async configureBudget(
+    ctx: CallerContext,
+    input: ConfigureBudgetInput,
+  ): Promise<SwarmState> {
+    if (ctx.member !== "coordinator") {
+      throw new Error(
+        `Permission denied: only "coordinator" may configure swarm budget/concurrency (caller is "${ctx.member}").`,
+      );
+    }
+    const swarm = await this.resolveSwarm(ctx, { createIfMissing: true });
+    const patch: Partial<SwarmBudgetConfig> = {};
+    if (input.maxConcurrency !== undefined) {
+      if (!Number.isInteger(input.maxConcurrency) || input.maxConcurrency < 1 || input.maxConcurrency > 16) {
+        throw new Error("`maxConcurrency` must be an integer between 1 and 16.");
+      }
+      patch.maxConcurrency = input.maxConcurrency;
+    }
+    if (input.defaultReasoningEffort !== undefined) {
+      patch.defaultReasoningEffort = input.defaultReasoningEffort;
+    }
+    if (input.defaultCompactTokenLimit !== undefined) {
+      if (!Number.isInteger(input.defaultCompactTokenLimit) || input.defaultCompactTokenLimit < 32_000) {
+        throw new Error("`defaultCompactTokenLimit` must be an integer >= 32000.");
+      }
+      patch.defaultCompactTokenLimit = input.defaultCompactTokenLimit;
+    }
+    if (input.defaultMaxTurns !== undefined) {
+      if (!Number.isInteger(input.defaultMaxTurns) || input.defaultMaxTurns < 0) {
+        throw new Error("`defaultMaxTurns` must be an integer >= 0 (0 = unlimited).");
+      }
+      patch.defaultMaxTurns = input.defaultMaxTurns;
+    }
+    if (input.maxSwarmOutputTokens !== undefined) {
+      patch.maxSwarmOutputTokens = input.maxSwarmOutputTokens;
+    }
+    if (input.maxSwarmUncachedInputTokens !== undefined) {
+      patch.maxSwarmUncachedInputTokens = input.maxSwarmUncachedInputTokens;
+    }
+    return this.store.updateBudget(swarm.id, patch);
   }
 
   public listModels(all = false): {
@@ -250,6 +306,16 @@ export class SwarmEngine {
 
     const mode: WorkspaceMode = input.workspace ?? "inherit";
     const sandbox: SandboxMode = input.sandbox ?? "workspace-write";
+    const reasoningEffort: ReasoningEffort =
+      input.reasoningEffort ?? swarm.budget.defaultReasoningEffort;
+    const compactTokenLimit =
+      input.compactTokenLimit && input.compactTokenLimit >= 32_000
+        ? Math.floor(input.compactTokenLimit)
+        : swarm.budget.defaultCompactTokenLimit;
+    const maxTurns =
+      input.maxTurns !== undefined && input.maxTurns >= 0
+        ? Math.floor(input.maxTurns)
+        : swarm.budget.defaultMaxTurns;
     const added: MemberRecord[] = [];
     const postedMessages: BoardMessage[] = [];
 
@@ -268,6 +334,9 @@ export class SwarmEngine {
         spawnedBy: ctx.member,
         state: "waiting",
         model: resolvedModel,
+        reasoningEffort,
+        compactTokenLimit,
+        maxTurns,
         workspaceMode: mode,
         workspacePath: prepared.workspacePath,
         baseCommit: prepared.baseCommit,
@@ -278,6 +347,7 @@ export class SwarmEngine {
         taskSlice: t.taskSlice,
         sandbox,
         turnCount: 0,
+        usage: emptyTokenUsage(),
         pendingMentions: [],
         lastReadMessageId: this.store.getLatestMessageId(swarm.id),
         lastError: null,
@@ -462,6 +532,7 @@ export class SwarmEngine {
   public async postToBoard(
     ctx: CallerContext,
     content: string,
+    options?: { freshSession?: boolean },
   ): Promise<{
     message: BoardMessage;
     wokenWorkers: string[];
@@ -496,9 +567,14 @@ export class SwarmEngine {
 
     for (const targetName of targets) {
       const m = this.store.requireSwarm(swarm.id).members[targetName];
-      const wasWorking = m.state === "working" || this.runtime.isRunning(swarm.id, targetName);
-      this.runtime.enqueueOrWakeWorker(swarm.id, targetName, msg.id);
-      if (wasWorking) {
+      const wasBusy =
+        m.state === "working" ||
+        this.runtime.isRunning(swarm.id, targetName) ||
+        this.runtime.isQueued(swarm.id, targetName);
+      this.runtime.enqueueOrWakeWorker(swarm.id, targetName, msg.id, {
+        freshSession: options?.freshSession,
+      });
+      if (wasBusy || this.runtime.isQueued(swarm.id, targetName)) {
         queuedWorkers.push(targetName);
       } else {
         wokenWorkers.push(targetName);
@@ -563,17 +639,19 @@ export class SwarmEngine {
       }
 
       const currentSwarm = this.store.requireSwarm(swarm.id);
+      const isIdle = (name: string) => {
+        const m = currentSwarm.members[name];
+        if (!m) return true;
+        return m.state !== "working" && !this.runtime.isQueued(swarm.id, name);
+      };
       if (input.waitForWorkers && input.waitForWorkers.length > 0) {
-        const allIdle = input.waitForWorkers.every((name) => {
-          const m = currentSwarm.members[name];
-          return !m || m.state !== "working";
-        });
+        const allIdle = input.waitForWorkers.every((name) => isIdle(name));
         if (allIdle) return "workers_idle";
       } else if (input.waitForAllIdle) {
         const workers = Object.values(currentSwarm.members).filter(
           (m) => m.role === "worker" && m.state !== "killed",
         );
-        if (workers.length > 0 && workers.every((m) => m.state !== "working")) {
+        if (workers.length > 0 && workers.every((m) => isIdle(m.name))) {
           return "workers_idle";
         }
       }

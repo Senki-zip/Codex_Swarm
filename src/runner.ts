@@ -5,7 +5,12 @@ import path from "node:path";
 import readline from "node:readline";
 import { getSwarmDir } from "./paths.js";
 import { SwarmStore } from "./store.js";
-import { BoardMessage, MemberRecord, SwarmState } from "./types.js";
+import {
+  BoardMessage,
+  formatTokenCount,
+  MemberRecord,
+  SwarmState,
+} from "./types.js";
 
 export interface RunWorkerOptions {
   swarmId: string;
@@ -13,7 +18,7 @@ export interface RunWorkerOptions {
   hubUrl: string;
   trigger:
     | { kind: "initial"; briefMessage: BoardMessage; forkSessionId?: string | null }
-    | { kind: "mention"; messages: BoardMessage[] }
+    | { kind: "mention"; messages: BoardMessage[]; freshSession?: boolean }
     | { kind: "model_switch"; newModel: string; reason?: string; messages: BoardMessage[] };
 }
 
@@ -37,6 +42,29 @@ export function resolveCodexBinary(): string {
   return "codex";
 }
 
+function filterRelevantMessages(
+  messages: BoardMessage[],
+  memberName: string,
+  maxItems: number,
+  maxCharsEach: number,
+): BoardMessage[] {
+  const relevant = messages.filter(
+    (m) =>
+      m.author !== memberName &&
+      (m.mentions.includes(memberName) ||
+        m.mentions.includes("all") ||
+        m.kind === "system" ||
+        m.kind === "model_switch"),
+  );
+  return relevant.slice(-maxItems).map((m) => ({
+    ...m,
+    content:
+      m.content.length > maxCharsEach
+        ? m.content.slice(0, maxCharsEach) + " ...[truncated]"
+        : m.content,
+  }));
+}
+
 function buildInitialPrompt(
   swarm: SwarmState,
   member: MemberRecord,
@@ -45,38 +73,36 @@ function buildInitialPrompt(
 ): string {
   const peers = Object.values(swarm.members)
     .filter((m) => m.state !== "killed")
-    .map((m) => `@${m.name} (${m.role}, ${m.workspaceMode}${m.model ? `, ${m.model}` : ""})`)
+    .map((m) => `@${m.name}(${m.role})`)
     .join(", ");
 
+  const relevantHistory = filterRelevantMessages(boardHistory, member.name, 4, 400);
   const historyBlock =
-    boardHistory.length > 0
-      ? boardHistory
-          .slice(-15)
-          .map((m) => `[#${m.id} ${m.author} @ ${m.createdAt}]: ${m.content}`)
-          .join("\n")
-      : "(no prior messages)";
+    relevantHistory.length > 0
+      ? [
+          `## Relevant Prior Board Notes`,
+          ...relevantHistory.map((m) => `[#${m.id} @${m.author}]: ${m.content}`),
+          ``,
+        ].join("\n")
+      : "";
 
   return [
-    `# Swarm Worker Identity & Protocol`,
-    `You are worker \`@${member.name}\` in Codex Swarm \`${swarm.id}\` ("${swarm.title}").`,
-    `- Spawned by: \`@${member.spawnedBy || "coordinator"}\``,
-    `- Workspace mode: \`${member.workspaceMode}\``,
-    `- Working directory: \`${member.workspacePath}\`${member.gitBranch ? ` (git branch: \`${member.gitBranch}\`)` : ""}`,
-    `- Active roster: ${peers}`,
+    `# Swarm Worker: @${member.name} | Swarm: "${swarm.title}" (${swarm.id})`,
+    `Parent: @${member.spawnedBy || "coordinator"} | Workspace: ${member.workspaceMode} (${member.workspacePath})${member.gitBranch ? ` | Branch: ${member.gitBranch}` : ""} | Roster: ${peers}`,
     ``,
-    `## How to Collaborate on the Swarm Board`,
-    `1. You have MCP tools from the \`swarm\` server (\`swarm_board\`, \`swarm\`, \`swarm_workspace\`).`,
-    `2. Stay strictly within your assigned ownership boundary.`,
-    `3. When you finish, hit a blocker, or want review/input from another member, post on the shared board using \`swarm_board(action="post", message="...")\` and \`@mention\` the recipient (for example \`@${member.spawnedBy || "coordinator"}\` or another teammate).`,
-    `4. You may call \`swarm(action="status"|"models"|"add"|"model"|"kill")\` if you need to inspect the swarm or spawn your own helper workers (you may only \`kill\` or switch \`model\` on helpers you spawned or yourself).`,
-    `5. If your workspace mode is \`share\` or \`branch\`, verify your changes (tests/typecheck) and consider committing clean logical commits on your branch \`${member.gitBranch || ""}\` before reporting completion so \`@${member.spawnedBy || "coordinator"}\` can review and merge cleanly.`,
+    `## Rules (Token-Efficient Execution)`,
+    `1. Stay strictly within your ownership boundary.`,
+    `2. Batch related reads, inspections, and verifications into consolidated scripts/commands rather than dozens of tiny sequential shell calls — fewer tool rounds dramatically reduces context replay cost.`,
+    `3. Write detailed outputs/reports to disk; keep \`swarm_board(action="post")\` messages concise (key findings + file paths) and \`@mention\` \`@${member.spawnedBy || "coordinator"}\` (or the relevant teammate) when done or blocked.`,
+    `4. You may call \`swarm(action="status"|"models"|"add"|"model"|"kill")\` for helpers you own; avoid unnecessary board polling.`,
+    member.workspaceMode !== "inherit"
+      ? `5. Verify changes and commit cleanly on branch \`${member.gitBranch || ""}\` before reporting completion.`
+      : "",
     ``,
-    `## Recent Board Context`,
     historyBlock,
-    ``,
-    `## Your Assignment (Board Message #${briefMessage.id} from @${briefMessage.author})`,
+    `## Assignment (#${briefMessage.id} from @${briefMessage.author})`,
     briefMessage.content,
-    member.taskSlice ? `\n## Your Assigned Slice Target\n${member.taskSlice}` : "",
+    member.taskSlice ? `\n## Assigned Slice\n${member.taskSlice}` : "",
   ]
     .filter(Boolean)
     .join("\n");
@@ -88,27 +114,23 @@ function buildWakeupPrompt(
   messages: BoardMessage[],
   extraNote?: string,
 ): string {
-  const formatted = messages
-    .map((m) => `[#${m.id} ${m.author} (${m.kind}) @ ${m.createdAt}]:\n${m.content}`)
+  const filtered = filterRelevantMessages(messages, member.name, 6, 2500);
+  const formatted = (filtered.length > 0 ? filtered : messages.slice(-2))
+    .map((m) => `[#${m.id} @${m.author} (${m.kind})]:\n${m.content}`)
     .join("\n\n");
 
-  const lines = [
-    `# Swarm Board Update for @${member.name} (Swarm "${swarm.title}")`,
-  ];
-  if (extraNote) {
-    lines.push(extraNote, "");
-  }
-  if (formatted) {
-    lines.push(`New messages posted since your last turn:`, "", formatted, "");
-  }
+  const lines = [`# Board Update for @${member.name} ("${swarm.title}")`];
+  if (extraNote) lines.push(extraNote, "");
+  if (formatted) lines.push(formatted, "");
   lines.push(
-    `Continue your work or respond to the messages above. Remember to post updates via \`swarm_board(action="post", message="...")\` and \`@mention\` whoever needs to know (e.g., \`@${member.spawnedBy || "coordinator"}\`).`,
+    `Respond concisely (batch commands to minimize tool rounds) and post results via \`swarm_board(action="post")\` mentioning \`@${member.spawnedBy || "coordinator"}\`.`,
   );
   return lines.join("\n");
 }
 
 export class WorkerRuntimeManager {
   private activeProcesses = new Map<string, ChildProcess>(); // key: `${swarmId}:${memberName}`
+  private launchQueue = new Map<string, RunWorkerOptions[]>(); // key: swarmId
   private hubUrl = "";
 
   constructor(private readonly store: SwarmStore) {}
@@ -125,7 +147,34 @@ export class WorkerRuntimeManager {
     return this.activeProcesses.has(this.procKey(swarmId, memberName));
   }
 
+  public isQueued(swarmId: string, memberName: string): boolean {
+    const q = this.launchQueue.get(swarmId);
+    return Boolean(q?.some((item) => item.memberName === memberName));
+  }
+
+  public countRunningInSwarm(swarmId: string): number {
+    const prefix = `${swarmId}:`;
+    let count = 0;
+    for (const key of this.activeProcesses.keys()) {
+      if (key.startsWith(prefix)) count++;
+    }
+    return count;
+  }
+
+  public getQueueLength(swarmId: string): number {
+    return this.launchQueue.get(swarmId)?.length ?? 0;
+  }
+
   public stopProcess(swarmId: string, memberName: string): boolean {
+    // Also remove from pending launch queue if present
+    const q = this.launchQueue.get(swarmId);
+    if (q) {
+      this.launchQueue.set(
+        swarmId,
+        q.filter((item) => item.memberName !== memberName),
+      );
+    }
+
     const key = this.procKey(swarmId, memberName);
     const child = this.activeProcesses.get(key);
     if (!child) return false;
@@ -144,10 +193,12 @@ export class WorkerRuntimeManager {
     } catch {
       // ignore
     }
+    this.drainQueue(swarmId);
     return true;
   }
 
   public stopAll(): void {
+    this.launchQueue.clear();
     for (const [key, child] of this.activeProcesses.entries()) {
       try {
         child.kill("SIGTERM");
@@ -158,10 +209,35 @@ export class WorkerRuntimeManager {
     }
   }
 
+  private checkBudgetGuard(
+    swarm: SwarmState,
+    member: MemberRecord,
+    triggerKind: RunWorkerOptions["trigger"]["kind"],
+  ): string | null {
+    if (
+      triggerKind === "mention" &&
+      member.maxTurns > 0 &&
+      member.turnCount >= member.maxTurns
+    ) {
+      return `Worker @${member.name} reached maxTurns limit (${member.turnCount}/${member.maxTurns}). Increase max_turns via swarm(action="config") or spawn a fresh worker.`;
+    }
+    const maxOut = swarm.budget.maxSwarmOutputTokens;
+    if (maxOut !== null && swarm.usage.outputTokens >= maxOut) {
+      return `Swarm output token budget reached (${formatTokenCount(swarm.usage.outputTokens)} / ${formatTokenCount(maxOut)}). Raise budget via swarm(action="config") to continue.`;
+    }
+    const maxUncached = swarm.budget.maxSwarmUncachedInputTokens;
+    const uncached = Math.max(0, swarm.usage.inputTokens - swarm.usage.cachedInputTokens);
+    if (maxUncached !== null && uncached >= maxUncached) {
+      return `Swarm uncached input token budget reached (${formatTokenCount(uncached)} / ${formatTokenCount(maxUncached)}). Raise budget via swarm(action="config") to continue.`;
+    }
+    return null;
+  }
+
   public enqueueOrWakeWorker(
     swarmId: string,
     memberName: string,
     messageId: number,
+    options?: { freshSession?: boolean },
   ): void {
     const swarm = this.store.getSwarm(swarmId);
     if (!swarm) return;
@@ -171,8 +247,12 @@ export class WorkerRuntimeManager {
     const pending = Array.from(new Set([...member.pendingMentions, messageId]));
     this.store.updateMember(swarmId, memberName, { pendingMentions: pending });
 
-    if (member.state === "working" || this.isRunning(swarmId, memberName)) {
-      // Will be drained automatically when the current turn finishes
+    if (
+      member.state === "working" ||
+      this.isRunning(swarmId, memberName) ||
+      this.isQueued(swarmId, memberName)
+    ) {
+      // Will be drained automatically when the current turn finishes or slot opens
       return;
     }
 
@@ -181,21 +261,39 @@ export class WorkerRuntimeManager {
       sinceId: updated.lastReadMessageId,
     });
     const toDeliver =
-      unread.length > 0
-        ? unread
-        : this.store.readMessages(swarmId, { limit: 5 });
+      unread.length > 0 ? unread : this.store.readMessages(swarmId, { limit: 3 });
 
     this.launchTurn({
       swarmId,
       memberName,
       hubUrl: this.hubUrl,
-      trigger: { kind: "mention", messages: toDeliver },
+      trigger: {
+        kind: "mention",
+        messages: toDeliver,
+        freshSession: options?.freshSession,
+      },
     });
   }
 
+  private drainQueue(swarmId: string): void {
+    const swarm = this.store.getSwarm(swarmId);
+    if (!swarm) return;
+    const q = this.launchQueue.get(swarmId);
+    if (!q || q.length === 0) return;
+
+    const maxConc = Math.max(1, swarm.budget.maxConcurrency || 3);
+    while (q.length > 0 && this.countRunningInSwarm(swarmId) < maxConc) {
+      const next = q.shift()!;
+      const current = this.store.getSwarm(swarmId)?.members[next.memberName];
+      if (!current || current.state === "killed" || this.isRunning(swarmId, next.memberName)) {
+        continue;
+      }
+      this.executeTurnNow(next);
+    }
+  }
+
   public launchTurn(options: RunWorkerOptions): void {
-    const { swarmId, memberName, trigger } = options;
-    const hubUrl = options.hubUrl || this.hubUrl;
+    const { swarmId, memberName } = options;
     const swarm = this.store.requireSwarm(swarmId);
     const member = swarm.members[memberName];
     if (!member) {
@@ -206,6 +304,66 @@ export class WorkerRuntimeManager {
     }
     if (this.isRunning(swarmId, memberName)) {
       throw new Error(`Worker "${memberName}" is already running.`);
+    }
+
+    const budgetErr = this.checkBudgetGuard(swarm, member, options.trigger.kind);
+    if (budgetErr) {
+      this.store.updateMember(swarmId, memberName, {
+        state: "stopped",
+        lastError: budgetErr,
+        pendingMentions: [],
+      });
+      this.store.postMessage(swarmId, {
+        author: "system",
+        kind: "system",
+        content: `@coordinator Budget guard paused @${memberName}: ${budgetErr}`,
+      });
+      return;
+    }
+
+    const maxConc = Math.max(1, swarm.budget.maxConcurrency || 3);
+    if (this.countRunningInSwarm(swarmId) >= maxConc) {
+      const q = this.launchQueue.get(swarmId) ?? [];
+      if (!q.some((item) => item.memberName === memberName)) {
+        q.push(options);
+        this.launchQueue.set(swarmId, q);
+        this.store.appendLog(swarmId, {
+          timestamp: new Date().toISOString(),
+          member: memberName,
+          stream: "system",
+          type: "turn.queued",
+          text: `Queued behind concurrency cap (${maxConc} active workers). Position #${q.length}.`,
+        });
+      }
+      return;
+    }
+
+    this.executeTurnNow(options);
+  }
+
+  private executeTurnNow(options: RunWorkerOptions): void {
+    const { swarmId, memberName, trigger } = options;
+    const hubUrl = options.hubUrl || this.hubUrl;
+    const swarm = this.store.requireSwarm(swarmId);
+    const member = swarm.members[memberName];
+    if (!member || member.state === "killed" || this.isRunning(swarmId, memberName)) {
+      return;
+    }
+
+    const budgetErr = this.checkBudgetGuard(swarm, member, trigger.kind);
+    if (budgetErr) {
+      this.store.updateMember(swarmId, memberName, {
+        state: "stopped",
+        lastError: budgetErr,
+        pendingMentions: [],
+      });
+      this.store.postMessage(swarmId, {
+        author: "system",
+        kind: "system",
+        content: `@coordinator Budget guard paused @${memberName}: ${budgetErr}`,
+      });
+      this.drainQueue(swarmId);
+      return;
     }
 
     const latestBeforeTurn = this.store.getLatestMessageId(swarmId);
@@ -238,8 +396,12 @@ export class WorkerRuntimeManager {
         mode = "exec";
       }
     } else {
-      prompt = buildWakeupPrompt(swarm, member, trigger.messages);
-      if (member.sessionId) {
+      const useFresh = Boolean(trigger.freshSession);
+      const freshNote = useFresh
+        ? "Fresh session started for this phase to avoid replaying prior phase context. Read any needed files from disk directly."
+        : undefined;
+      prompt = buildWakeupPrompt(swarm, member, trigger.messages, freshNote);
+      if (!useFresh && member.sessionId) {
         mode = "resume";
         targetSessionId = member.sessionId;
       } else {
@@ -257,6 +419,16 @@ export class WorkerRuntimeManager {
     const codexBin = resolveCodexBinary();
     const args: string[] = ["exec"];
 
+    const commonConfigFlags: string[] = [
+      "-c",
+      'approval_policy="never"',
+      "-c",
+      `model_auto_compact_token_limit=${member.compactTokenLimit}`,
+    ];
+    if (member.reasoningEffort && member.reasoningEffort !== "inherit") {
+      commonConfigFlags.push("-c", `model_reasoning_effort="${member.reasoningEffort}"`);
+    }
+
     if (mode === "resume" && targetSessionId) {
       args.push("resume");
       if (member.model) args.push("-m", member.model);
@@ -265,8 +437,7 @@ export class WorkerRuntimeManager {
         "--skip-git-repo-check",
         "-c",
         `sandbox_mode="${member.sandbox}"`,
-        "-c",
-        'approval_policy="never"',
+        ...commonConfigFlags,
         "-o",
         lastMsgFile,
         targetSessionId,
@@ -280,8 +451,7 @@ export class WorkerRuntimeManager {
         "--skip-git-repo-check",
         "-c",
         `sandbox_mode="${member.sandbox}"`,
-        "-c",
-        'approval_policy="never"',
+        ...commonConfigFlags,
         "-o",
         lastMsgFile,
         targetSessionId,
@@ -296,8 +466,7 @@ export class WorkerRuntimeManager {
         member.workspacePath,
         "--json",
         "--skip-git-repo-check",
-        "-c",
-        'approval_policy="never"',
+        ...commonConfigFlags,
         "-o",
         lastMsgFile,
         "-",
@@ -318,7 +487,7 @@ export class WorkerRuntimeManager {
       member: memberName,
       stream: "system",
       type: "turn.start",
-      text: `Starting ${mode} turn #${member.turnCount + 1} (${member.model || "default model"}) in ${member.workspacePath}`,
+      text: `Starting ${mode} turn #${member.turnCount + 1} (model=${member.model || "default"}, effort=${member.reasoningEffort}, compact=${formatTokenCount(member.compactTokenLimit)}) in ${member.workspacePath}`,
     });
 
     const child = spawn(codexBin, args, {
@@ -339,13 +508,12 @@ export class WorkerRuntimeManager {
       lastError: null,
     });
 
-    // Write prompt to stdin and close stdin so codex exec proceeds immediately
     if (child.stdin) {
       child.stdin.write(prompt);
       child.stdin.end();
     }
 
-    let capturedSessionId = member.sessionId;
+    let capturedSessionId = mode === "exec" ? null : member.sessionId;
     let lastAssistantText = "";
     const stderrChunks: string[] = [];
 
@@ -375,6 +543,18 @@ export class WorkerRuntimeManager {
                 sessionId: capturedSessionId,
               });
             }
+          }
+
+          // Capture real token usage telemetry from turn.completed events
+          if (parsed.type === "turn.completed" && parsed.usage && typeof parsed.usage === "object") {
+            const u = parsed.usage as Record<string, unknown>;
+            this.store.recordUsage(swarmId, memberName, {
+              inputTokens: typeof u.input_tokens === "number" ? u.input_tokens : 0,
+              cachedInputTokens: typeof u.cached_input_tokens === "number" ? u.cached_input_tokens : 0,
+              outputTokens: typeof u.output_tokens === "number" ? u.output_tokens : 0,
+              reasoningOutputTokens:
+                typeof u.reasoning_output_tokens === "number" ? u.reasoning_output_tokens : 0,
+            });
           }
 
           const extractedText = extractTextFromCodexEvent(parsed);
@@ -425,11 +605,10 @@ export class WorkerRuntimeManager {
       const currentSwarm = this.store.getSwarm(swarmId);
       const currentMember = currentSwarm?.members[memberName];
       if (!currentMember || currentMember.state === "killed") {
-        // Worker was explicitly killed while running
+        this.drainQueue(swarmId);
         return;
       }
 
-      // Prefer -o output-last-message file if present and non-empty
       if (fs.existsSync(lastMsgFile)) {
         try {
           const fromFile = fs.readFileSync(lastMsgFile, "utf8").trim();
@@ -453,17 +632,19 @@ export class WorkerRuntimeManager {
         text: errorText || `Turn finished cleanly (exit 0).`,
       });
 
-      const nextState = errorText && !capturedSessionId ? "stopped" : "waiting";
+      // IMPORTANT: On any turn failure, mark as 'stopped' (NOT 'waiting') and do NOT blindly auto-retry pending mentions!
+      // This prevents tight crash-retry loops from burning quota on broken connections/rate limits.
+      const nextState = errorText ? "stopped" : "waiting";
       this.store.updateMember(swarmId, memberName, {
         state: nextState,
         pid: null,
-        sessionId: capturedSessionId,
+        sessionId: capturedSessionId ?? currentMember.sessionId,
         lastError: errorText,
-        lastSummary: lastAssistantText ? lastAssistantText.slice(0, 1000) : currentMember.lastSummary,
+        lastSummary: lastAssistantText
+          ? lastAssistantText.slice(0, 1000)
+          : currentMember.lastSummary,
       });
 
-      // Safety net: if worker produced output or errored and did not post to the board during this turn,
-      // auto-post its summary so the coordinator / parent never misses its result.
       const boardAfterTurnCount = this.store
         .readMessages(swarmId)
         .filter((m) => m.author === memberName).length;
@@ -474,12 +655,12 @@ export class WorkerRuntimeManager {
           this.store.postMessage(swarmId, {
             author: memberName,
             kind: "auto_report",
-            content: `@${parentTarget} Turn failed: ${errorText}${lastAssistantText ? `\n\nLast output:\n${lastAssistantText}` : ""}`,
+            content: `@${parentTarget} Turn failed (worker paused in "stopped" state; mention @${memberName} to retry): ${errorText}${lastAssistantText ? `\n\nLast output:\n${lastAssistantText.slice(0, 1500)}` : ""}`,
           });
         } else if (lastAssistantText) {
           const trimmedReport =
-            lastAssistantText.length > 4000
-              ? lastAssistantText.slice(0, 4000) + "\n... [truncated]"
+            lastAssistantText.length > 3000
+              ? lastAssistantText.slice(0, 3000) + "\n... [truncated]"
               : lastAssistantText;
           const alreadyMentionsParent = trimmedReport.includes(`@${parentTarget}`);
           const content = alreadyMentionsParent
@@ -490,7 +671,6 @@ export class WorkerRuntimeManager {
             kind: "auto_report",
             content,
           });
-          // Also route any @mentions inside the auto-posted summary
           const wakeupTargets = this.store.resolveWakeupTargets(
             swarmId,
             memberName,
@@ -502,9 +682,10 @@ export class WorkerRuntimeManager {
         }
       }
 
-      // Drain any mentions that arrived while this worker was busy!
+      // Drain queued mentions ONLY when the turn succeeded cleanly
       const refreshed = this.store.getSwarm(swarmId)?.members[memberName];
       if (
+        !errorText &&
         refreshed &&
         refreshed.state === "waiting" &&
         refreshed.pendingMentions.length > 0
@@ -521,6 +702,9 @@ export class WorkerRuntimeManager {
           });
         }
       }
+
+      // Release concurrency slot for the next queued worker
+      this.drainQueue(swarmId);
     };
 
     child.on("error", (err) => finalize(1, null, err));
@@ -529,24 +713,27 @@ export class WorkerRuntimeManager {
 }
 
 function extractTextFromCodexEvent(evt: Record<string, unknown>): string | null {
-  // Handle common Codex CLI JSONL event formats:
-  // 1. { type: "item.completed", item: { type: "agent_message", text: "..." } }
   if (evt.type === "item.completed" && evt.item && typeof evt.item === "object") {
     const item = evt.item as Record<string, unknown>;
     if (
-      (item.type === "agent_message" || item.type === "message" || item.type === "assistant_message") &&
+      (item.type === "agent_message" ||
+        item.type === "message" ||
+        item.type === "assistant_message") &&
       typeof item.text === "string"
     ) {
       return item.text;
     }
     if (Array.isArray(item.content)) {
       const parts = item.content
-        .map((c) => (c && typeof c === "object" && typeof (c as Record<string, unknown>).text === "string" ? (c as Record<string, unknown>).text : ""))
+        .map((c) =>
+          c && typeof c === "object" && typeof (c as Record<string, unknown>).text === "string"
+            ? (c as Record<string, unknown>).text
+            : "",
+        )
         .filter(Boolean);
       if (parts.length > 0) return parts.join("\n");
     }
   }
-  // 2. { type: "agent_message", text / message: "..." }
   if (typeof evt.text === "string" && evt.type === "agent_message") {
     return evt.text;
   }
@@ -561,11 +748,15 @@ function summarizeCodexEvent(evt: Record<string, unknown>): string {
   if (type === "thread.started" && typeof evt.thread_id === "string") {
     return `thread.started (${evt.thread_id})`;
   }
+  if (type === "turn.completed" && evt.usage && typeof evt.usage === "object") {
+    const u = evt.usage as Record<string, number>;
+    return `turn.completed (in=${formatTokenCount(u.input_tokens || 0)}, cached=${formatTokenCount(u.cached_input_tokens || 0)}, out=${formatTokenCount(u.output_tokens || 0)})`;
+  }
   if (evt.item && typeof evt.item === "object") {
     const item = evt.item as Record<string, unknown>;
     const itemType = typeof item.type === "string" ? item.type : "item";
     if (typeof item.command === "string") {
-      return `${type} [${itemType}]: ${item.command}`;
+      return `${type} [${itemType}]: ${item.command.slice(0, 240)}`;
     }
     if (typeof item.text === "string") {
       return `${type} [${itemType}]: ${item.text.slice(0, 240)}`;
