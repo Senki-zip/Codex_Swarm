@@ -202,7 +202,9 @@ export async function startSwarmHub(options?: {
           case "config":
             result = await engine.configureBudget(callerCtx, {
               maxConcurrency:
-                typeof params.maxConcurrency === "number" ? params.maxConcurrency : undefined,
+                params.maxConcurrency === null || typeof params.maxConcurrency === "number"
+                  ? (params.maxConcurrency as number | null)
+                  : undefined,
               defaultReasoningEffort: params.defaultReasoningEffort as
                 | "low"
                 | "medium"

@@ -23,8 +23,8 @@ export function emptyTokenUsage(): TokenUsage {
 }
 
 export interface SwarmBudgetConfig {
-  /** Maximum workers running `codex exec` concurrently (default: 3). */
-  maxConcurrency: number;
+  /** Maximum workers running `codex exec` concurrently (`null` = unlimited). */
+  maxConcurrency: number | null;
   /** Default reasoning effort for newly spawned workers (default: "medium"). */
   defaultReasoningEffort: ReasoningEffort;
   /** Auto-compaction threshold passed via `-c model_auto_compact_token_limit` (default: 160000). */
@@ -44,7 +44,7 @@ export function defaultSwarmBudgetConfig(): SwarmBudgetConfig {
   const envEffort = process.env.CODEX_SWARM_DEFAULT_EFFORT as ReasoningEffort | undefined;
   const validEfforts: ReasoningEffort[] = ["low", "medium", "high", "xhigh", "max", "inherit"];
   return {
-    maxConcurrency: Number.isFinite(envConc) && envConc >= 1 ? Math.min(16, Math.floor(envConc)) : 3,
+    maxConcurrency: Number.isFinite(envConc) && envConc >= 1 ? Math.floor(envConc) : null,
     defaultReasoningEffort:
       envEffort && validEfforts.includes(envEffort) ? envEffort : "medium",
     defaultCompactTokenLimit:

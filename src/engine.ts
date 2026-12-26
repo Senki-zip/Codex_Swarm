@@ -51,7 +51,7 @@ export interface AddWorkerInput {
 }
 
 export interface ConfigureBudgetInput {
-  maxConcurrency?: number;
+  maxConcurrency?: number | null;
   defaultReasoningEffort?: ReasoningEffort;
   defaultCompactTokenLimit?: number;
   defaultMaxTurns?: number;
@@ -144,10 +144,13 @@ export class SwarmEngine {
     const swarm = await this.resolveSwarm(ctx, { createIfMissing: true });
     const patch: Partial<SwarmBudgetConfig> = {};
     if (input.maxConcurrency !== undefined) {
-      if (!Number.isInteger(input.maxConcurrency) || input.maxConcurrency < 1 || input.maxConcurrency > 16) {
-        throw new Error("`maxConcurrency` must be an integer between 1 and 16.");
+      if (input.maxConcurrency === null || input.maxConcurrency === 0) {
+        patch.maxConcurrency = null;
+      } else if (!Number.isInteger(input.maxConcurrency) || input.maxConcurrency < 1) {
+        throw new Error("`maxConcurrency` must be an integer >= 1, 0, or null (unlimited).");
+      } else {
+        patch.maxConcurrency = input.maxConcurrency;
       }
-      patch.maxConcurrency = input.maxConcurrency;
     }
     if (input.defaultReasoningEffort !== undefined) {
       patch.defaultReasoningEffort = input.defaultReasoningEffort;

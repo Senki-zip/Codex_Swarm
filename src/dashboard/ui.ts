@@ -471,7 +471,7 @@ export function renderDashboardHtml(): string {
       $("rootCwd").textContent = state.swarm.rootCwd;
       const uTxt = fmtUsage(state.swarm.usage);
       const b = state.swarm.budget;
-      $("usageBadge").textContent = (uTxt ? uTxt : "0 tokens") + (b ? " · cap:" + b.maxConcurrency + " eff:" + b.defaultReasoningEffort : "");
+      $("usageBadge").textContent = (uTxt ? uTxt : "0 tokens") + (b ? " · cap:" + (b.maxConcurrency || "∞") + " eff:" + b.defaultReasoningEffort : "");
       $("boardTitle").textContent = state.swarm.title + " · " + state.swarm.id;
     }
 

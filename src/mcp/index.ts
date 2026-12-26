@@ -40,7 +40,7 @@ function formatRoster(swarm: SwarmState): string {
     `Root: ${swarm.rootCwd}${swarm.gitRoot ? ` (git: ${swarm.gitRoot})` : " (non-git)"}`,
     `Caller: @${LOCKED_MEMBER}`,
     b
-      ? `Budget: maxConcurrency=${b.maxConcurrency}, defaultEffort=${b.defaultReasoningEffort}, compact=${formatTokenCount(b.defaultCompactTokenLimit)}, maxTurns=${b.defaultMaxTurns || "∞"}${b.maxSwarmOutputTokens ? `, maxOut=${formatTokenCount(b.maxSwarmOutputTokens)}` : ""}${b.maxSwarmUncachedInputTokens ? `, maxUncachedIn=${formatTokenCount(b.maxSwarmUncachedInputTokens)}` : ""}`
+      ? `Budget: maxConcurrency=${b.maxConcurrency ?? "∞"}, defaultEffort=${b.defaultReasoningEffort}, compact=${formatTokenCount(b.defaultCompactTokenLimit)}, maxTurns=${b.defaultMaxTurns || "∞"}${b.maxSwarmOutputTokens ? `, maxOut=${formatTokenCount(b.maxSwarmOutputTokens)}` : ""}${b.maxSwarmUncachedInputTokens ? `, maxUncachedIn=${formatTokenCount(b.maxSwarmUncachedInputTokens)}` : ""}`
       : null,
     swarm.usage ? `Total Usage: ${formatUsageSummary(swarm.usage)}` : null,
     ``,
@@ -123,7 +123,7 @@ Actions:
 - models: List available Codex models from local models_cache.json (set all:true to include hidden models).
 - add: Spawn a worker under a roster name (or <name>-1..<name>-<k> when n or tasks is set), post brief publicly on the board as an @mention, and run it via codex exec (or codex exec fork when fork is set). Workspace modes: inherit (shared cwd), share (git worktree sharing object store), branch (isolated git clone). Workers may also call add to spawn helpers for their own work.
 - model: Switch a waiting/stopped worker (or self) to another model while keeping its conversation history, and resume unfinished work on the new model.
-- config: Tune swarm quota/cost guardrails (coordinator only): max_concurrency (default 3), reasoning_effort default (default medium), compact_token_limit (default 160000), max_turns (default 6), max_output_tokens, max_uncached_input_tokens.
+- config: Tune swarm quota/cost guardrails (coordinator only): max_concurrency (default null/unlimited; 0 also means unlimited), reasoning_effort default (default medium), compact_token_limit (default 160000), max_turns (default 6), max_output_tokens, max_uncached_input_tokens.
 - kill: Permanently terminate a worker and delete its share/branch workspace (land its changes first!). Does not kill helpers. Workers may only kill workers they added.`,
   {
     action: z.enum(["status", "models", "add", "model", "kill", "title", "config"]),
@@ -160,10 +160,10 @@ Actions:
     max_concurrency: z
       .number()
       .int()
-      .min(1)
-      .max(16)
+      .min(0)
+      .nullable()
       .optional()
-      .describe("For action=config: max concurrent running workers (default 3; excess workers queue cleanly)."),
+      .describe("For action=config: max concurrent running workers (default null = unlimited; 0 = unlimited; >=1 queues excess workers)."),
     max_output_tokens: z
       .number()
       .int()

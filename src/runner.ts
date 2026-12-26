@@ -281,8 +281,11 @@ export class WorkerRuntimeManager {
     const q = this.launchQueue.get(swarmId);
     if (!q || q.length === 0) return;
 
-    const maxConc = Math.max(1, swarm.budget.maxConcurrency || 3);
-    while (q.length > 0 && this.countRunningInSwarm(swarmId) < maxConc) {
+    const maxConc =
+      typeof swarm.budget.maxConcurrency === "number" && swarm.budget.maxConcurrency >= 1
+        ? swarm.budget.maxConcurrency
+        : null;
+    while (q.length > 0 && (maxConc === null || this.countRunningInSwarm(swarmId) < maxConc)) {
       const next = q.shift()!;
       const current = this.store.getSwarm(swarmId)?.members[next.memberName];
       if (!current || current.state === "killed" || this.isRunning(swarmId, next.memberName)) {
@@ -321,8 +324,11 @@ export class WorkerRuntimeManager {
       return;
     }
 
-    const maxConc = Math.max(1, swarm.budget.maxConcurrency || 3);
-    if (this.countRunningInSwarm(swarmId) >= maxConc) {
+    const maxConc =
+      typeof swarm.budget.maxConcurrency === "number" && swarm.budget.maxConcurrency >= 1
+        ? swarm.budget.maxConcurrency
+        : null;
+    if (maxConc !== null && this.countRunningInSwarm(swarmId) >= maxConc) {
       const q = this.launchQueue.get(swarmId) ?? [];
       if (!q.some((item) => item.memberName === memberName)) {
         q.push(options);

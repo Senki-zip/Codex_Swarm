@@ -79,7 +79,7 @@ Parallel workers multiply token spend if left unchecked. Always follow these gua
 2. **Use `fresh_session: true` across distinct phases**:
    - When Phase 1 has already written its findings to disk (e.g., `work/audit-1.md`) and you assign a new Phase 2 task to the same worker, call `swarm_board(action="post", message="@audit-1 ...", fresh_session=true)` (or spawn a new worker) instead of `resume` — avoiding replaying a 150K+ Phase 1 transcript on every Phase 2 tool call.
 3. **Keep concurrency & shard counts lean**:
-   - Default `max_concurrency` is `3` (excess workers queue automatically to avoid rate limits and WebSocket disconnects). Use `swarm(action="config", max_concurrency=..., max_output_tokens=...)` to set explicit budget caps on large jobs.
+   - Default `max_concurrency` is unlimited (`null`). Use `swarm(action="config", max_concurrency=..., max_output_tokens=...)` only if you explicitly want to cap concurrency or set budget limits on large jobs.
 4. **Tell workers to batch shell commands**:
    - In every `brief`, remind workers to combine related file reads/checks into one script rather than dozens of small shell commands, and to keep board posts brief (summary + file paths).
 5. **Kill finished workers promptly** once their changes/reports are merged so stray `@all` mentions never accidentally wake them up.
